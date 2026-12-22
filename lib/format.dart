@@ -38,3 +38,7 @@ String dayHeader(DateTime d) {
   final year = d.year == now.year ? '' : ' ${d.year}';
   return '${_weekdays[d.weekday - 1]}, ${d.day} ${_months[d.month - 1]}$year';
 }
+
+/// Exact moment, for message details.
+String fullTimestamp(DateTime d) =>
+    '${_weekdays[d.weekday - 1]}, ${d.day} ${_months[d.month - 1]} ${d.year}, ${_time(d)}';

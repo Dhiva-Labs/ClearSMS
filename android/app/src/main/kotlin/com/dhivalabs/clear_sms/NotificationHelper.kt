@@ -15,6 +15,7 @@ object NotificationHelper {
     const val CHANNEL_PERSONAL = "personal"
     const val CHANNEL_OTP = "otp"
     const val CHANNEL_TRANSACTION = "transaction"
+    const val CHANNEL_ORDER = "order"
     const val CHANNEL_PROMOTION = "promotion"
 
     private const val ACCENT = 0xFF3D5AFE.toInt()
@@ -37,9 +38,14 @@ object NotificationHelper {
                     "One-time passwords with quick copy"
                 ),
                 channel(
-                    CHANNEL_TRANSACTION, "Transactions & alerts",
+                    CHANNEL_TRANSACTION, "Transactions",
                     NotificationManager.IMPORTANCE_DEFAULT,
-                    "Bank, bills and service alerts"
+                    "Bank, card and wallet alerts"
+                ),
+                channel(
+                    CHANNEL_ORDER, "Orders & updates",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                    "Orders, bookings, deliveries and service notices"
                 ),
                 // Promotions are silent by design: visible in the shade if you
                 // pull it down, but they never buzz or ping.
@@ -76,11 +82,17 @@ object NotificationHelper {
         val channel = when (category) {
             SmsClassifier.CATEGORY_OTP -> CHANNEL_OTP
             SmsClassifier.CATEGORY_TRANSACTION -> CHANNEL_TRANSACTION
+            SmsClassifier.CATEGORY_ORDER -> CHANNEL_ORDER
             SmsClassifier.CATEGORY_PROMOTION -> CHANNEL_PROMOTION
             else -> CHANNEL_PERSONAL
         }
 
+        val warning = if (displayName == sender && AppSettings.scamWarnings(context)) {
+            ScamDetector.check(sender, body)
+        } else null
+
         val builder = base(context, channel, id, threadId)
+            .setSubText(warning?.let { "Possible scam" })
             // The lock screen shows who wrote, never the text or a code,
             // unless the user allows sensitive content there.
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

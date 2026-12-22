@@ -11,9 +11,14 @@ const _sections = [
   (
     'What the app uses',
     'SMS: to show, receive, send, sort and delete your text messages.\n\n'
-        'Contacts: to show names instead of numbers and to let you pick who to '
-        'write to.\n\n'
+        'Contacts: to show names and pictures instead of numbers and to let you '
+        'pick who to write to.\n\n'
+        'Phone: to list the SIMs in your phone, so you can choose which one '
+        'sends a text. ClearSMS does not make calls or read your call '
+        'history.\n\n'
         'Notifications: to alert you to new messages.\n\n'
+        'App lock (optional): Android checks your fingerprint, face or screen '
+        'lock and only tells ClearSMS whether it matched.\n\n'
         'SMS access is used only while ClearSMS is your default SMS app.',
   ),
   (
@@ -25,8 +30,9 @@ const _sections = [
   ),
   (
     'Deleting data',
-    'You can delete messages and conversations in the app. Old promotions are '
-        'deleted automatically only if you turn that on in Settings. '
+    'You can delete messages and conversations in the app. Old promotions and '
+        'verification codes are deleted automatically only if you turn that on '
+        'in Settings. '
         'Uninstalling ClearSMS removes its settings; your messages remain on '
         'the phone.',
   ),

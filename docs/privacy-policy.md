@@ -10,9 +10,13 @@ ClearSMS works entirely on your phone. It has no internet permission, so it cann
 
 SMS: to show, receive, send, sort and delete your text messages.
 
-Contacts: to show names instead of numbers and to let you pick who to write to.
+Contacts: to show names and pictures instead of numbers and to let you pick who to write to.
+
+Phone: to list the SIMs in your phone, so you can choose which one sends a text. ClearSMS does not make calls or read your call history.
 
 Notifications: to alert you to new messages.
+
+App lock (optional): Android checks your fingerprint, face or screen lock and only tells ClearSMS whether it matched.
 
 SMS access is used only while ClearSMS is your default SMS app.
 
@@ -22,7 +26,7 @@ Messages stay in the standard Android message store on your phone, which other a
 
 ## Deleting data
 
-You can delete messages and conversations in the app. Old promotions are deleted automatically only if you turn that on in Settings. Uninstalling ClearSMS removes its settings; your messages remain on the phone.
+You can delete messages and conversations in the app. Old promotions and verification codes are deleted automatically only if you turn that on in Settings. Uninstalling ClearSMS removes its settings; your messages remain on the phone.
 
 ## Contact
 

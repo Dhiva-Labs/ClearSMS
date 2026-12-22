@@ -1,8 +1,9 @@
-enum SmsCategory { personal, otp, transaction, promotion }
+enum SmsCategory { personal, otp, transaction, order, promotion }
 
 SmsCategory categoryFromString(String? s) => switch (s) {
       'otp' => SmsCategory.otp,
       'transaction' => SmsCategory.transaction,
+      'order' => SmsCategory.order,
       'promotion' => SmsCategory.promotion,
       _ => SmsCategory.personal,
     };
@@ -10,6 +11,7 @@ SmsCategory categoryFromString(String? s) => switch (s) {
 String categoryToString(SmsCategory c) => switch (c) {
       SmsCategory.otp => 'otp',
       SmsCategory.transaction => 'transaction',
+      SmsCategory.order => 'order',
       SmsCategory.promotion => 'promotion',
       SmsCategory.personal => 'personal',
     };
@@ -57,6 +59,16 @@ class Message {
   final MessageStatus status;
   final String? otp;
 
+  /// 1 or 2; null if unknown or no longer in the phone.
+  final int? sim;
+  final List<Media> media;
+
+  /// Why this may be a scam; null if it looks fine or warnings are off.
+  final String? warning;
+
+  /// Buttons of an RCS business message: label and address.
+  final List<(String, String)> links;
+
   Message({
     required this.id,
     required this.address,
@@ -64,7 +76,14 @@ class Message {
     required this.date,
     required this.status,
     this.otp,
+    this.sim,
+    this.media = const [],
+    this.warning,
+    this.links = const [],
   });
+
+  /// A picture or RCS message saved on the phone. These can't be sent again.
+  bool get isMms => id < 0;
 
   bool get isIncoming => status == MessageStatus.received;
 
@@ -80,7 +99,42 @@ class Message {
           _ => MessageStatus.received,
         },
         otp: m['otp'] as String?,
+        warning: m['warning'] as String?,
+        sim: (m['sim'] as num?)?.toInt(),
+        media: [
+          for (final e in (m['media'] as List? ?? const []).cast<Map>())
+            Media((e['id'] as num).toInt(), e['type'] as String),
+        ],
+        links: [
+          for (final e in (m['links'] as List? ?? const []).cast<Map>())
+            (e['label'] as String, e['uri'] as String),
+        ],
       );
+}
+
+/// A picture, video or sound in a message.
+class Media {
+  final int id;
+  final String type;
+  const Media(this.id, this.type);
+
+  bool get isImage => type.startsWith('image/');
+  bool get isVideo => type.startsWith('video/');
+}
+
+/// A SIM in the phone.
+class Sim {
+  final int id;
+  final int number;
+  final String name;
+  const Sim(this.id, this.number, this.name);
+
+  String get description {
+    // Unnamed SIMs are often called just "SIM1".
+    final unnamed =
+        name.isEmpty || name.replaceAll(' ', '').toUpperCase() == 'SIM$number';
+    return unnamed ? 'SIM $number' : 'SIM $number · $name';
+  }
 }
 
 /// Someone to write to: a phone contact or an existing conversation.

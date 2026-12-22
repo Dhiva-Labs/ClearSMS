@@ -48,4 +48,10 @@ void main() {
     expect(m.status, MessageStatus.failed);
     expect(m.isIncoming, isFalse);
   });
+
+  test('a SIM without its own name is not named twice', () {
+    expect(const Sim(5, 1, 'SIM1').description, 'SIM 1');
+    expect(const Sim(5, 1, '').description, 'SIM 1');
+    expect(const Sim(9, 2, 'Jio').description, 'SIM 2 · Jio');
+  });
 }

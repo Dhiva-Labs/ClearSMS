@@ -43,9 +43,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
             }
             MainActivity.notifyMessagesChanged(threadId)
 
-            // Piggyback promo cleanup on message arrival (throttled internally),
+            // Piggyback clean-up of old messages on message arrival (throttled internally),
             // so retention works even if the app is never opened.
-            PromoCleaner.cleanup(app)
+            OldMessageCleaner.cleanup(app)
         }
     }
 

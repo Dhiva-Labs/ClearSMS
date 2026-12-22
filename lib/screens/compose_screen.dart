@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models.dart';
+import '../sim_picker.dart';
 import '../sms_store.dart';
 import 'thread_screen.dart';
 
@@ -26,6 +27,42 @@ class _ComposeScreenState extends State<ComposeScreen> {
   Recipient? _picked;
   Timer? _debounce;
   bool _sending = false;
+  List<Sim> _sims = const [];
+  int? _sim;
+
+  /// Whether the user chose [_sim], so that picking a contact keeps it.
+  bool _simChosen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSims();
+  }
+
+  Future<void> _loadSims() async {
+    // Someone already written to: keep using that chat's SIM.
+    final to = _key(_picked?.address ?? widget.address);
+    int? threadId;
+    if (to.isNotEmpty) {
+      for (final c in SmsStore.instance.conversations) {
+        if (canReplyTo(c.address) && _key(c.address) == to) {
+          threadId = c.threadId;
+          break;
+        }
+      }
+    }
+    final (sims, selected) = await SmsStore.instance.getSims(threadId);
+    if (!mounted) return;
+    setState(() {
+      _sims = sims;
+      if (!_simChosen) _sim = selected;
+    });
+  }
+
+  void _setSim(int id) => setState(() {
+        _sim = id;
+        _simChosen = true;
+      });
 
   @override
   void dispose() {
@@ -77,6 +114,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
       _toController.text = r.name;
       _suggestions = const [];
     });
+    _loadSims();
     _bodyFocus.requestFocus();
   }
 
@@ -93,9 +131,14 @@ class _ComposeScreenState extends State<ComposeScreen> {
       _showError('Pick a contact or enter a phone number.');
       return;
     }
+    if (_sims.length > 1 && _sim == null) {
+      final chosen = await chooseSim(context, _sims);
+      if (chosen == null || !mounted || _sending) return;
+      _setSim(chosen);
+    }
     setState(() => _sending = true);
     try {
-      final threadId = await SmsStore.instance.sendSms(to, body);
+      final threadId = await SmsStore.instance.sendSms(to, body, sim: _sim);
       if (!mounted) return;
       final conversation = SmsStore.instance.conversationFor(threadId);
       final navigator = Navigator.of(context);
@@ -158,7 +201,12 @@ class _ComposeScreenState extends State<ComposeScreen> {
               },
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: SimPicker(sims: _sims, selected: _sim, onChanged: _setSim),
+          ),
           SafeArea(
+            top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
               child: Row(

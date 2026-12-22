@@ -34,7 +34,7 @@ class WelcomeScreen extends StatelessWidget {
                   const _Point(
                     icon: Icons.inbox_rounded,
                     title: 'A sorted inbox',
-                    text: 'Personal messages, transactions, codes and '
+                    text: 'Personal messages, transactions, orders, codes and '
                         'promotions each get their own tab.',
                   ),
                   const _Point(

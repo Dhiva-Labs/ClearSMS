@@ -58,8 +58,46 @@ class SmsClassifierTest {
             SmsClassifier.CATEGORY_PROMOTION, category("VM-SHOPIT-P", "New arrivals are here")
         )
         assertEquals(
-            SmsClassifier.CATEGORY_TRANSACTION,
+            SmsClassifier.CATEGORY_ORDER,
             category("JD-IRCTCI-S", "Your booking offer status: confirmed")
+        )
+    }
+
+    @Test
+    fun transactionsAreMoneyOnAccounts() {
+        listOf(
+            "AD-HDFCBK-S" to "Sent Rs.250.00 From HDFC Bank A/C *1234 To SWIGGY On 12/12/26 Ref 634512345678",
+            "JD-SBIUPI-S" to "Dear UPI user A/C X1234 debited by 500.0 on date 12Dec26 trf to RAVI Refno 634512345678",
+            "VM-ICICIT" to "ICICI Bank Acct XX123 credited with Rs 9,000.00 on 12-Dec-26",
+            "AX-PAYTMB" to "Rs 200 spent from your wallet at Big Basket for order 8812",
+            "JM-SBICRD-S" to "Your statement for card ending 4321: total due Rs 8,450, due on 05 Jan",
+            "VK-LOCALC" to "INR500 debited from A/c no. 99881 towards EMI",
+            "AD-AXISBK-S" to "Your KYC is due for renewal. Visit your branch",
+        ).forEach { (sender, body) ->
+            assertEquals(body, SmsClassifier.CATEGORY_TRANSACTION, category(sender, body))
+        }
+    }
+
+    @Test
+    fun ordersAndServiceNoticesAreNotTransactions() {
+        listOf(
+            "AD-BIGBKT-S" to "Help us to serve you better by sharing your feedback on order ID 1234567890",
+            "BIGBKT" to "Help us serve better. Click here to share feedback on Order ID: BNN-123456",
+            "VM-SWIGGY" to "Your Swiggy order #17788 of Rs 349 is on the way",
+            "VM-SWIGGY-S" to "Refund of Rs 349 for order 17788 will be credited to your account. Refund ref no 5512",
+            "JD-IRCTCI" to "PNR 4512345678 booked. Fare Rs 1,240",
+            "AX-FLPKRT" to "Your package is out for delivery. Click here to track",
+            "TX-AIRTEL-S" to "Your plan expires tomorrow",
+        ).forEach { (sender, body) ->
+            assertEquals(body, SmsClassifier.CATEGORY_ORDER, category(sender, body))
+        }
+    }
+
+    @Test
+    fun peopleTalkingAboutMoneyStayPersonal() {
+        assertEquals(
+            SmsClassifier.CATEGORY_PERSONAL,
+            category("+919876543210", "I paid Rs 200 for the bill, transferred to your account")
         )
     }
 
@@ -72,7 +110,30 @@ class SmsClassifierTest {
             SmsClassifier.CATEGORY_PERSONAL, category("+91 98765 43210", "Win the match today?")
         )
         assertEquals(
-            SmsClassifier.CATEGORY_TRANSACTION, category("BT-DELHVY", "Your parcel arrives today")
+            SmsClassifier.CATEGORY_ORDER, category("BT-DELHVY", "Your parcel arrives today")
+        )
+    }
+
+    @Test
+    fun rcsBusinessMessages() {
+        assertEquals("Big Shop", SmsClassifier.businessName("big_shop_x1y2z3a4_agent@rbm.goog"))
+        assertEquals("Shop", SmsClassifier.businessName("shop_agent@rbm.goog"))
+        assertNull(SmsClassifier.businessName("+919876543210"))
+        assertNull(SmsClassifier.businessName("me@example.com"))
+        assertEquals(
+            SmsClassifier.CATEGORY_PROMOTION, SmsClassifier.classifyCard("Shop", "New colours are in")
+        )
+        assertEquals(
+            SmsClassifier.CATEGORY_PROMOTION,
+            SmsClassifier.classifyCard("Axis Bank", "A new credit card for you. Apply today")
+        )
+        assertEquals(
+            SmsClassifier.CATEGORY_TRANSACTION,
+            SmsClassifier.classifyCard("Axis Bank", "Rs 500 debited from A/c XX1234")
+        )
+        assertEquals(
+            SmsClassifier.CATEGORY_ORDER,
+            SmsClassifier.classifyCard("Shop", "Order #1234 has been shipped")
         )
     }
 }

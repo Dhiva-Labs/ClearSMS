@@ -2,7 +2,7 @@ package com.dhivalabs.clear_sms
 
 /**
  * On-device rule-based classifier in the spirit of Microsoft SMS Organizer.
- * Categories: personal, otp, transaction, promotion.
+ * Categories: personal, otp, transaction, order, promotion.
  * Everything runs locally; nothing ever leaves the phone.
  */
 object SmsClassifier {
@@ -10,6 +10,7 @@ object SmsClassifier {
     const val CATEGORY_PERSONAL = "personal"
     const val CATEGORY_OTP = "otp"
     const val CATEGORY_TRANSACTION = "transaction"
+    const val CATEGORY_ORDER = "order"
     const val CATEGORY_PROMOTION = "promotion"
 
     private val ignoreCase = RegexOption.IGNORE_CASE
@@ -47,24 +48,45 @@ object SmsClassifier {
     private const val STRONG_REACH = 120
     private const val WEAK_REACH = 25
 
-    private val transactionKeywords = Regex(
-        "\\b(debited|credited|withdrawn|deposited|a/c|acct|account|txn|transaction|" +
-            "balance|bal|upi|neft|imps|rtgs|autopay|e-?mandate|emi|payment|paid|" +
-            "purchase of|spent|received|transferred|refund(ed)?|invoice|bill|" +
-            "statement|card ending|min(imum)? due|credit card|debit card)\\b",
-        ignoreCase
-    )
-
-    // Money actually moved on an account. Banks often append marketing or
-    // "click here" lines to these, which must not turn them into promotions.
     private val moneyMoved = Regex(
         "\\b(debited|credited|withdrawn|deposited|transferred|spent|refunded)\\b", ignoreCase
     )
-    private val accountReference = Regex(
-        "(\\b(a/c|acct?|account|card|upi|neft|imps|rtgs|wallet)\\b|[x*]{2,}\\d{3,})", ignoreCase
+    // Weaker banking words: they count only with an account number.
+    private val accountActivity = Regex(
+        "\\b(balance|bal|emi|autopay|e-?mandate|payment|paid|sent|received|purchase|" +
+            "statement|due|txn|transaction)\\b",
+        ignoreCase
     )
-    private val currencyPattern = Regex(
-        "(₹|\\brs\\.?\\s?\\d|\\binr\\b|\\$\\d|\\busd\\b|\\beur\\b)", ignoreCase
+    private val accountReference = Regex(
+        "\\b(a/c|acct?|account|card|upi|neft|imps|rtgs|wallet)\\b", ignoreCase
+    )
+    // "A/c XX1234", "card ending 1234", "a/c no. 1234" or a masked "*1234".
+    private val accountNumber = Regex(
+        "(?<![a-z0-9])[x*]+\\d{3,}|" +
+            "\\b(a/c|acct?|account|card)\\s*(no\\.?|number|ending)?\\s*(with|in)?\\s*" +
+            "[:.-]?\\s*[x*.]*\\d{3,}",
+        ignoreCase
+    )
+    // Some bank alerts leave the currency out: "debited by 500.0".
+    private val moneyAmount = Regex(
+        "(₹|\\brs\\.?\\s?\\d|\\binr(\\b|\\d)|\\$\\d|\\busd\\b|\\beur\\b|" +
+            "\\b(debited|credited) (by|with|for) \\d)",
+        ignoreCase
+    )
+
+    // Order wording of any kind.
+    private val orderWords = Regex(
+        "\\b(orders?|booking|booked|shipment|shipped|parcel|package|courier|" +
+            "delivery|delivered|dispatched|pnr|ticket)\\b",
+        ignoreCase
+    )
+    // Wording about one particular order, which advertising does not carry.
+    private val orderReference = Regex(
+        "\\b(order|booking|shipment|tracking|awb|refund|ticket)\\s*" +
+            "((id|no\\.?|number|ref(erence)?)\\s*(is\\b)?\\s*[:#-]*|#)\\s*[a-z-]*\\d|" +
+            "\\bpnr\\b|\\bout for delivery\\b|" +
+            "\\b(has been|was|is) (shipped|dispatched|delivered)\\b",
+        ignoreCase
     )
 
     private val promoKeywords = Regex(
@@ -81,6 +103,14 @@ object SmsClassifier {
     private val senderPunctuation = Regex("[\\s()-]")
     private val phoneNumberSender = Regex("^\\+?\\d{7,15}$")
 
+    // Sender names of banks, card issuers and wallets ("VM-HDFCBK").
+    private val bankSender = Regex(
+        "BANK|BNK|HDFC|ICICI|SBI|AXIS|KOTAK|IDFC|IDBI|INDUS|PAYTM|PHONPE|GPAY|" +
+            "MOBIKW|AMZPAY|AMEX|ONECRD|^(BOB|BOI|PNB|CRED|YESB|CANB|UNIONB)|BK$"
+    )
+    private val senderPrefix = Regex("^[A-Z]{2}-")
+    private val senderTag = Regex("-[PSTG]$")
+
     // Indian operators tag registered senders with the message type:
     // P(romotional), S(ervice), T(ransactional), G(overnment).
     private val taggedSender = Regex("^[A-Z]{2}-[A-Z0-9]{3,9}-([PSTG])$", ignoreCase)
@@ -89,30 +119,78 @@ object SmsClassifier {
     fun isPhoneNumber(sender: String): Boolean =
         phoneNumberSender.matches(senderPunctuation.replace(sender, ""))
 
+    private fun isBank(sender: String): Boolean {
+        val name = sender.trim().uppercase()
+            .replace(senderPrefix, "").replace(senderTag, "")
+        return bankSender.containsMatchIn(name)
+    }
+
     fun classify(sender: String, body: String): String {
         if (extractOtp(body) != null) return CATEGORY_OTP
 
-        val hasCurrency = currencyPattern.containsMatchIn(body)
-        if (hasCurrency && moneyMoved.containsMatchIn(body) &&
-            accountReference.containsMatchIn(body)
-        ) {
-            return CATEGORY_TRANSACTION
-        }
-
-        when (taggedSender.find(sender.trim())?.groupValues?.get(1)?.uppercase()) {
-            "P" -> return CATEGORY_PROMOTION
-            "S", "T", "G" -> return CATEGORY_TRANSACTION
-        }
-
         val isBusiness = !isPhoneNumber(sender)
-        val looksPromo = promoKeywords.containsMatchIn(body)
-        return when {
-            looksPromo && isBusiness -> CATEGORY_PROMOTION
-            // Business sender with no promo signal: service or government alert.
-            isBusiness -> CATEGORY_TRANSACTION
-            hasCurrency && transactionKeywords.containsMatchIn(body) -> CATEGORY_TRANSACTION
-            else -> CATEGORY_PERSONAL
+        val isBank = isBusiness && isBank(sender)
+        if (movesMoney(body, isBusiness, isBank)) return CATEGORY_TRANSACTION
+        if (!isBusiness) return CATEGORY_PERSONAL
+
+        val tag = taggedSender.find(sender.trim())?.groupValues?.get(1)?.uppercase()
+        val isPromo = when (tag) {
+            "P" -> true
+            "S", "T", "G" -> false
+            else -> promoKeywords.containsMatchIn(body) &&
+                !orderReference.containsMatchIn(body)
         }
+        return when {
+            isPromo -> CATEGORY_PROMOTION
+            // Other notices from a bank stay with its transactions.
+            isBank -> CATEGORY_TRANSACTION
+            // Orders, bookings, deliveries and any other service notice.
+            else -> CATEGORY_ORDER
+        }
+    }
+
+    /**
+     * RCS cards with pictures and buttons are nearly always advertising, even
+     * without the usual words, unless they are about an order.
+     */
+    fun classifyCard(sender: String, body: String): String {
+        val category = classify(sender, body)
+        val isAd = when (category) {
+            CATEGORY_ORDER -> !orderReference.containsMatchIn(body)
+            // A card from a bank is no transaction unless money moved.
+            CATEGORY_TRANSACTION -> !movesMoney(body, isBusiness = true, isBank = true)
+            else -> false
+        }
+        return if (isAd) CATEGORY_PROMOTION else category
+    }
+
+    /**
+     * Name for an RCS business address: "big_shop_x1y2z3a4_agent@rbm.goog" is
+     * "Big Shop". Null for any other address.
+     */
+    fun businessName(address: String): String? {
+        val words = address.substringBefore('@').split('_')
+        if ('@' !in address || words.size < 2 || words.last() != "agent") return null
+        val name = words.dropLast(1)
+        val withoutId =
+            if (name.size > 1 && name.last().length == 8) name.dropLast(1) else name
+        return withoutId.filter(String::isNotEmpty)
+            .joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
+            .ifEmpty { null }
+    }
+
+    /** True if the message reports an amount on a bank account, card or wallet. */
+    private fun movesMoney(body: String, isBusiness: Boolean, isBank: Boolean): Boolean {
+        if (!moneyAmount.containsMatchIn(body)) return false
+        val moved = moneyMoved.containsMatchIn(body)
+        if (accountNumber.containsMatchIn(body)) {
+            return moved || (isBusiness && accountActivity.containsMatchIn(body))
+        }
+        if (!moved || !isBusiness) return false
+        // "Refund for order 123 will be credited to your account" is about the
+        // order; the bank sends its own alert when the money arrives.
+        return isBank ||
+            (accountReference.containsMatchIn(body) && !orderWords.containsMatchIn(body))
     }
 
     /** Returns the verification code if the message carries one, else null. */

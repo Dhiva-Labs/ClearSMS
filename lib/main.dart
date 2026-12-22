@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'app_lock.dart';
 import 'models.dart';
 import 'screens/compose_screen.dart';
 import 'screens/home_screen.dart';
@@ -8,6 +9,7 @@ import 'sms_store.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  AppLock.instance.start();
   SmsStore.instance.init();
   runApp(const ClearSmsApp());
 }
@@ -26,11 +28,13 @@ class _ClearSmsAppState extends State<ClearSmsApp> {
   void initState() {
     super.initState();
     SmsStore.instance.addListener(_handleLaunch);
+    AppLock.instance.addListener(_handleLaunch);
   }
 
   @override
   void dispose() {
     SmsStore.instance.removeListener(_handleLaunch);
+    AppLock.instance.removeListener(_handleLaunch);
     super.dispose();
   }
 
@@ -38,6 +42,8 @@ class _ClearSmsAppState extends State<ClearSmsApp> {
   void _handleLaunch() {
     final store = SmsStore.instance;
     final launch = store.pendingLaunch;
+    // A chat opened under the lock would be marked as read unseen.
+    if (AppLock.instance.locked) return;
     if (launch == null || !store.isDefaultSmsApp) return;
     final Widget screen;
     final threadId = launch.threadId;
@@ -87,12 +93,23 @@ class _ClearSmsAppState extends State<ClearSmsApp> {
       navigatorKey: navigatorKey,
       theme: _light,
       darkTheme: _dark,
+      builder: (_, child) => LockGate(child: child!),
       home: const HomeScreen(),
     );
   }
 }
 
-/// Shared visual language for the four categories.
+/// Switches to Google Messages for RCS, on the chat with [address] if given.
+Future<void> switchToGoogleMessages(BuildContext context,
+    [String? address]) async {
+  final messenger = ScaffoldMessenger.of(context);
+  if (await SmsStore.instance.openGoogleMessages(address)) return;
+  messenger.showSnackBar(
+    const SnackBar(content: Text('Google Messages is not installed.')),
+  );
+}
+
+/// Shared visual language for the message categories.
 class CategoryStyle {
   final String label;
   final IconData icon;
@@ -107,6 +124,8 @@ CategoryStyle categoryStyle(SmsCategory c) => switch (c) {
         const CategoryStyle('OTP', Icons.key_rounded, Color(0xFF00A67E)),
       SmsCategory.transaction => const CategoryStyle(
           'Transactions', Icons.account_balance_rounded, Color(0xFFB45309)),
+      SmsCategory.order => const CategoryStyle(
+          'Orders & updates', Icons.local_shipping_rounded, Color(0xFF0277BD)),
       SmsCategory.promotion => const CategoryStyle(
           'Promotions', Icons.campaign_rounded, Color(0xFF9333EA)),
     };
@@ -121,7 +140,7 @@ class ConversationAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final style = categoryStyle(conversation.category);
     final initial = avatarInitial(conversation);
-    return CircleAvatar(
+    final plain = CircleAvatar(
       radius: radius,
       backgroundColor: style.color.withValues(alpha: 0.14),
       child: initial != null
@@ -134,6 +153,14 @@ class ConversationAvatar extends StatelessWidget {
               ),
             )
           : Icon(style.icon, color: style.color, size: radius * 0.95),
+    );
+    if (!conversation.isContact) return plain;
+    return FutureBuilder(
+      future: SmsStore.instance.contactPhoto(conversation.address),
+      builder: (context, photo) => photo.data == null
+          ? plain
+          : CircleAvatar(
+              radius: radius, foregroundImage: MemoryImage(photo.data!)),
     );
   }
 }

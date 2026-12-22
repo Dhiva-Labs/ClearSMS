@@ -69,7 +69,7 @@ missing, the build is signed with the debug key and Google Play rejects it.
 
 ClearSMS is a default SMS app that keeps your inbox in order.
 
-- Personal messages, transactions, verification codes and promotions each get a tab
+- Personal messages, transactions, orders, verification codes and promotions each get a tab
 - Copy a verification code straight from the notification
 - Promotions arrive silently
 - Reply from the notification

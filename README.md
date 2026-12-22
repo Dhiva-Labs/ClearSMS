@@ -8,17 +8,26 @@ nothing leaves the phone.
 
 ## Features
 
-- **Smart inbox** — messages are automatically sorted into four tabs:
+- **Smart inbox** — messages are automatically sorted into five tabs:
   - **Personal** — people and saved contacts
-  - **Transactions** — bank alerts, bills, deliveries, services
+  - **Transactions** — money in and out of banks, cards and wallets
+  - **Orders** — orders, bookings, deliveries and service notices
   - **OTP** — verification codes and one-time passwords
   - **Promotions** — offers and marketing, **silenced by default**
 - **Smart OTP notifications** — the code is surfaced in the notification title
   with a one-tap **Copy code** action; no need to open the app
 - **Reply from the notification**, and mark messages read
 - **Honest sending status** — messages show when they are sending or failed, with
-  a retry; replies go out on the SIM that received the conversation
-- **Optional clean-up** of old promotions (off by default)
+  a retry; on dual-SIM phones you see and choose the SIM for each text,
+  and set a default for new chats
+- **Select several chats** with a long press to delete them or mark them read
+- **Contact details** — photo, call, view or add the contact, copy the number
+- **Message tools** — copy, select text, forward, share, details; tap links,
+  email addresses and phone numbers
+- **Switch to Google Messages** for RCS from the Personal tab or a chat
+- **Optional clean-up** of old promotions and verification codes (off by default)
+- **Optional security** (all off by default) — app lock, screenshot blocking and
+  on-device scam warnings
 - **No ads, no tracking** — the rule-based classifier runs entirely on-device
 - **Default SMS app** — full send/receive support via the Android SMS role
   (Telephony provider, `SMS_DELIVER` receiver, respond-via-message service)
@@ -32,12 +41,13 @@ nothing leaves the phone.
   `clear_sms/core` method channel.
 - **Kotlin core** ([android/.../clear_sms/](android/app/src/main/kotlin/com/dhivalabs/clear_sms/)) —
   - `SmsRepository` — Telephony provider queries, sending, contact lookup
+  - `SavedMms` — reads saved picture messages and RCS chats
   - `SmsClassifier` — category rules + OTP extraction (shared by UI and notifications)
   - `SmsDeliverReceiver` — persists incoming SMS and posts categorized notifications
   - `SmsSentReceiver` — records whether an outgoing message was sent or failed
   - `SmsRole` — SMS access is used only while ClearSMS is the default SMS app
-  - `NotificationHelper` — four channels: Personal/OTP (high), Transactions
-    (default), Promotions (low/silent)
+  - `NotificationHelper` — five channels: Personal/OTP (high), Transactions
+    and Orders (default), Promotions (low/silent)
 
 ## Building
 
@@ -63,8 +73,10 @@ to switch back to Google Messages temporarily when RCS is needed.
 
 ## Not yet implemented
 
-- MMS receiving/sending (the user is notified that one arrived)
-- Choosing the SIM for a new conversation (uses the phone's default), scheduled send, backup
+- MMS receiving/sending (the user is notified that one arrived). Picture messages
+  and RCS chats already saved on the phone can be shown,
+  read-only (off by default, in Settings).
+- Scheduled send, backup
 
 ## Sponsors
 

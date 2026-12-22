@@ -1,14 +1,21 @@
 package com.dhivalabs.clear_sms
 
+import android.app.KeyguardManager
 import android.app.role.RoleManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.hardware.biometrics.BiometricManager.Authenticators
+import android.hardware.biometrics.BiometricPrompt
+import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.provider.ContactsContract
 import android.provider.Telephony
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -25,8 +32,10 @@ class MainActivity : FlutterActivity() {
     companion object {
         const val EXTRA_THREAD_ID = "thread_id"
         private const val CHANNEL = "clear_sms/core"
+        private const val GOOGLE_MESSAGES = "com.google.android.apps.messaging"
         private const val REQ_DEFAULT_SMS = 4201
         private const val REQ_PERMISSIONS = 4202
+        private const val REQ_SCREEN_LOCK = 4203
 
         // Set while the activity is alive so receivers can push live updates.
         @Volatile
@@ -55,6 +64,7 @@ class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var pendingLaunch: Map<String, Any?>? = null
+    private var pendingAuth: MethodChannel.Result? = null
     private var contactsObserver: ContentObserver? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -62,6 +72,7 @@ class MainActivity : FlutterActivity() {
         instance = this
         NotificationHelper.ensureChannels(this)
         pendingLaunch = parseLaunch(intent)
+        applyWindowSecurity()
 
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).apply {
             setMethodCallHandler(::onMethodCall)
@@ -70,7 +81,7 @@ class MainActivity : FlutterActivity() {
 
         scope.launch {
             val deleted = withContext(Dispatchers.IO) {
-                PromoCleaner.cleanup(applicationContext)
+                OldMessageCleaner.cleanup(applicationContext)
             }
             if (deleted > 0) notifyMessagesChanged(null)
         }
@@ -109,7 +120,14 @@ class MainActivity : FlutterActivity() {
                 val address = call.argument<String>("address")
                 val body = call.argument<String>("body")
                 if (address.isNullOrBlank() || body.isNullOrBlank()) return badArgs(result)
-                background(result) { SmsRepository.sendSms(applicationContext, address, body) }
+                val sim = call.long("sim")?.toInt()
+                background(result) {
+                    SmsRepository.sendSms(applicationContext, address, body, sim)
+                }
+            }
+            "getSims" -> {
+                val threadId = call.long("threadId")
+                background(result) { SmsRepository.getSims(applicationContext, threadId) }
             }
             "resendMessage" -> {
                 val id = call.long("messageId") ?: return badArgs(result)
@@ -140,21 +158,67 @@ class MainActivity : FlutterActivity() {
                 result.success(pendingLaunch)
                 pendingLaunch = null
             }
+            "authenticate" -> authenticate(call.argument<String>("title") ?: "", result)
             "getSettings" -> result.success(AppSettings.asMap(this))
+            "openNotificationSettings" -> result.success(
+                open(
+                    Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                )
+            )
             "openDefaultAppsSettings" -> {
                 startActivity(
                     Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
                 )
                 result.success(null)
             }
+            "contactPhoto" -> {
+                val address = call.argument<String>("address") ?: return badArgs(result)
+                background(result) { SmsRepository.contactPhoto(applicationContext, address) }
+            }
+            "mediaBytes" -> {
+                val id = call.long("id") ?: return badArgs(result)
+                background(result) { SavedMms.mediaBytes(applicationContext, id) }
+            }
+            "openMedia" -> {
+                val id = call.long("id") ?: return badArgs(result)
+                val view = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(SavedMms.mediaUri(id), call.argument<String>("type"))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                result.success(open(view))
+            }
+            "openContact" -> {
+                val address = call.argument<String>("address") ?: return badArgs(result)
+                background(result) { open(contactIntent(address)) }
+            }
+            "openLink" -> {
+                val uri = Uri.parse(call.argument<String>("uri") ?: return badArgs(result))
+                val action = when (uri.scheme?.lowercase()) {
+                    "http", "https" -> Intent.ACTION_VIEW
+                    "mailto" -> Intent.ACTION_SENDTO
+                    // Only fills in the number; the user presses call.
+                    "tel" -> Intent.ACTION_DIAL
+                    else -> return badArgs(result)
+                }
+                result.success(open(Intent(action, uri)))
+            }
+            "shareText" -> {
+                val text = call.argument<String>("text") ?: return badArgs(result)
+                val send = Intent(Intent.ACTION_SEND)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                result.success(open(Intent.createChooser(send, null)))
+            }
+            "openGoogleMessages" ->
+                result.success(openGoogleMessages(call.argument<String>("address")))
             "updateSettings" -> {
                 @Suppress("UNCHECKED_CAST")
                 val values = call.arguments as? Map<String, Any?> ?: emptyMap()
                 AppSettings.update(this, values)
-                val promoRulesChanged =
-                    "autoDeletePromos" in values || "promoRetentionDays" in values
+                applyWindowSecurity()
+                val cleaningRulesChanged = "autoDeletePromos" in values ||
+                    "promoRetentionDays" in values || "otpRetentionHours" in values
                 background(result) {
-                    if (promoRulesChanged) PromoCleaner.cleanup(applicationContext, force = true)
+                    if (cleaningRulesChanged) OldMessageCleaner.cleanup(applicationContext, force = true)
                     else 0
                 }
             }
@@ -254,6 +318,91 @@ class MainActivity : FlutterActivity() {
         contactsObserver = observer
     }
 
+    /**
+     * Opens Google Messages, on the chat with [address] if given. RCS works only
+     * there, and Google Messages itself asks to become the default app for it.
+     */
+    private fun openGoogleMessages(address: String?): Boolean {
+        val intent = if (address.isNullOrBlank()) {
+            packageManager.getLaunchIntentForPackage(GOOGLE_MESSAGES) ?: return false
+        } else {
+            Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", address, null))
+                .setPackage(GOOGLE_MESSAGES)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return open(intent)
+    }
+
+    /** False if no app can handle [intent]. */
+    private fun open(intent: Intent): Boolean = try {
+        startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+    /** Shows the saved contact, or offers to save the number. */
+    private fun contactIntent(address: String): Intent {
+        val saved = SmsRepository.contactUri(applicationContext, address)
+        if (saved != null) return Intent(Intent.ACTION_VIEW, saved)
+        return Intent(Intent.ACTION_INSERT_OR_EDIT)
+            .setType(ContactsContract.Contacts.CONTENT_ITEM_TYPE)
+            .putExtra(ContactsContract.Intents.Insert.PHONE, address)
+    }
+
+    /** Screenshots, screen sharing and the preview in recent apps. */
+    private fun applyWindowSecurity() {
+        val block = AppSettings.blockScreenshots(this)
+        val lock = AppSettings.appLock(this)
+        val canHideRecents = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        if (canHideRecents) setRecentsScreenshotEnabled(!block && !lock)
+        // Older versions can hide the preview only together with screenshots.
+        if (block || (lock && !canHideRecents)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    /** Fingerprint, face or the phone's PIN, pattern or password. */
+    private fun authenticate(title: String, result: MethodChannel.Result) {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (!keyguard.isDeviceSecure) return result.success("no_screen_lock")
+        finishAuth("cancelled")
+        pendingAuth = result
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            @Suppress("DEPRECATION")
+            val confirm = keyguard.createConfirmDeviceCredentialIntent(title, null)
+                ?: return finishAuth("no_screen_lock")
+            startActivityForResult(confirm, REQ_SCREEN_LOCK)
+            return
+        }
+        BiometricPrompt.Builder(this)
+            .setTitle(title)
+            .setAllowedAuthenticators(
+                Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL
+            )
+            .build()
+            .authenticate(
+                CancellationSignal(), mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        auth: BiometricPrompt.AuthenticationResult
+                    ) = finishAuth("ok")
+
+                    override fun onAuthenticationError(code: Int, message: CharSequence) =
+                        finishAuth("cancelled")
+                }
+            )
+    }
+
+    private fun finishAuth(outcome: String) {
+        pendingAuth?.success(outcome)
+        pendingAuth = null
+    }
+
     private fun requestDefaultSmsApp() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roles = getSystemService(RoleManager::class.java)
@@ -285,6 +434,7 @@ class MainActivity : FlutterActivity() {
             android.Manifest.permission.SEND_SMS,
             android.Manifest.permission.RECEIVE_SMS,
             android.Manifest.permission.READ_CONTACTS,
+            android.Manifest.permission.READ_PHONE_STATE,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             wanted.add(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -296,6 +446,9 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SCREEN_LOCK) {
+            finishAuth(if (resultCode == RESULT_OK) "ok" else "cancelled")
+        }
         if (requestCode == REQ_DEFAULT_SMS) {
             val granted = SmsRole.isHeld(this)
             if (granted) requestRuntimePermissions()

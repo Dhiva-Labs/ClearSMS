@@ -33,10 +33,33 @@ class SmsStore extends ChangeNotifier {
   Set<SmsCategory> focusCategories = {
     SmsCategory.personal,
     SmsCategory.transaction,
+    SmsCategory.order,
     SmsCategory.otp,
   };
   bool autoDeletePromos = false;
   int promoRetentionDays = 14;
+
+  /// True once the saved settings have been read.
+  bool settingsLoaded = false;
+
+  // Security options, all off until the user turns them on.
+  bool appLock = false;
+
+  /// Minutes the app may be left before it locks; 0 locks right away.
+  int appLockMinutes = 0;
+  bool blockScreenshots = false;
+  bool scamWarnings = false;
+
+  /// Verification codes older than this are deleted; 0 keeps them.
+  int otpRetentionHours = 0;
+
+  /// Opt-in: show picture messages and RCS chats saved by other apps.
+  bool showSavedMms = false;
+
+  /// SIM for new chats: a SIM id, [simPhoneDefault] or [simAsk].
+  int defaultSim = simPhoneDefault;
+  static const simPhoneDefault = -1;
+  static const simAsk = -2;
   String appVersion = '';
 
   int unreadIn(Iterable<SmsCategory> categories) =>
@@ -59,6 +82,8 @@ class SmsStore extends ChangeNotifier {
   Future<void> _onPlatformCall(MethodCall call) async {
     switch (call.method) {
       case 'onMessagesChanged':
+        // No thread: contacts may have changed.
+        if ((call.arguments as Map?)?['threadId'] == null) _photos.clear();
         _messageChanges
             .add(((call.arguments as Map?)?['threadId'] as num?)?.toInt());
         await refresh();
@@ -107,6 +132,72 @@ class SmsStore extends ChangeNotifier {
   /// Messages temporarily for RCS).
   Future<void> openDefaultAppsSettings() =>
       _channel.invokeMethod('openDefaultAppsSettings');
+
+  /// Fingerprint, face or screen lock: "ok", "cancelled" or "no_screen_lock".
+  Future<String> authenticate(String title) async {
+    try {
+      return await _channel
+              .invokeMethod<String>('authenticate', {'title': title}) ??
+          'cancelled';
+    } on PlatformException {
+      return 'cancelled';
+    }
+  }
+
+  /// Android's own screen for this app's notification types.
+  Future<void> openNotificationSettings() =>
+      _channel.invokeMethod('openNotificationSettings');
+
+  final _photos = <String, Future<Uint8List?>>{};
+
+  /// Small picture of the saved contact with this number, if it has one.
+  Future<Uint8List?> contactPhoto(String address) =>
+      _photos[address] ??= _loadPhoto(address);
+
+  Future<Uint8List?> _loadPhoto(String address) async {
+    try {
+      return await _channel
+          .invokeMethod<Uint8List>('contactPhoto', {'address': address});
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<Uint8List?> mediaBytes(int id) async {
+    try {
+      return await _channel.invokeMethod<Uint8List>('mediaBytes', {'id': id});
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Opens a picture or video in another app.
+  Future<bool> openMedia(Media media) =>
+      _open('openMedia', {'id': media.id, 'type': media.type});
+
+  /// Shows the contact, or offers to save the number.
+  Future<bool> openContact(String address) =>
+      _open('openContact', {'address': address});
+
+  /// Opens a web link, an email address or the dialler ("tel:").
+  Future<bool> openLink(String uri) => _open('openLink', {'uri': uri});
+
+  Future<bool> shareText(String text) => _open('shareText', {'text': text});
+
+  Future<bool> _open(String method, Map<String, Object> arguments) async {
+    try {
+      return await _channel.invokeMethod<bool>(method, arguments) ?? false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Opens Google Messages, the only app with RCS, on the chat with [address]
+  /// if given. False if it is not installed.
+  Future<bool> openGoogleMessages([String? address]) async =>
+      await _channel.invokeMethod<bool>(
+          'openGoogleMessages', {'address': address}) ??
+      false;
 
   Future<void>? _refreshing;
   bool _refreshAgain = false;
@@ -200,9 +291,27 @@ class SmsStore extends ChangeNotifier {
     }
   }
 
-  Future<int> sendSms(String address, String body) async {
+  /// The phone's SIMs and the one a text would go out on: in a chat, the one
+  /// last used there. None selected means the user has to choose.
+  Future<(List<Sim>, int?)> getSims([int? threadId]) async {
+    try {
+      final raw =
+          await _channel.invokeMethod<Map>('getSims', {'threadId': threadId});
+      return (
+        [
+          for (final s in (raw?['sims'] as List? ?? const []).cast<Map>())
+            Sim(s['id'] as int, s['number'] as int, s['name'] as String),
+        ],
+        raw?['selected'] as int?,
+      );
+    } on PlatformException {
+      return (const <Sim>[], null);
+    }
+  }
+
+  Future<int> sendSms(String address, String body, {int? sim}) async {
     final threadId = await _channel
-        .invokeMethod<int>('sendSms', {'address': address, 'body': body});
+        .invokeMethod<int>('sendSms', {'address': address, 'body': body, 'sim': sim});
     await refresh();
     return threadId ?? -1;
   }
@@ -212,12 +321,20 @@ class SmsStore extends ChangeNotifier {
           .invokeMethod<bool>('resendMessage', {'messageId': messageId}) ??
       false;
 
-  Future<bool> deleteMessage(int messageId) async {
-    final ok = await _channel
-            .invokeMethod<bool>('deleteMessage', {'messageId': messageId}) ??
-        false;
-    if (ok) await refresh();
-    return ok;
+  /// Returns how many could not be deleted.
+  Future<int> deleteMessages(Iterable<int> messageIds) async {
+    var failed = 0;
+    for (final id in messageIds) {
+      try {
+        final ok = await _channel
+            .invokeMethod<bool>('deleteMessage', {'messageId': id});
+        if (ok != true) failed++;
+      } on PlatformException {
+        failed++;
+      }
+    }
+    await refresh();
+    return failed;
   }
 
   Object? _openThreadOwner;
@@ -247,6 +364,14 @@ class SmsStore extends ChangeNotifier {
       if (raw == null) return;
       autoDeletePromos = raw['autoDeletePromos'] as bool? ?? false;
       promoRetentionDays = (raw['promoRetentionDays'] as num?)?.toInt() ?? 14;
+      appLock = raw['appLock'] as bool? ?? false;
+      appLockMinutes = (raw['appLockMinutes'] as num?)?.toInt() ?? 0;
+      blockScreenshots = raw['blockScreenshots'] as bool? ?? false;
+      scamWarnings = raw['scamWarnings'] as bool? ?? false;
+      otpRetentionHours = (raw['otpRetentionHours'] as num?)?.toInt() ?? 0;
+      settingsLoaded = true;
+      showSavedMms = raw['showSavedMms'] as bool? ?? false;
+      defaultSim = (raw['defaultSim'] as num?)?.toInt() ?? simPhoneDefault;
       appVersion = raw['appVersion'] as String? ?? '';
       final focus = raw['focusCategories'] as List?;
       if (focus != null) {
@@ -259,15 +384,29 @@ class SmsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Persists changed settings; returns how many old promos were deleted as
+  /// Persists changed settings; returns how many old messages were deleted as
   /// a result (retention shortened / auto-delete enabled).
   Future<int> updateSettings({
     bool? autoDeletePromos,
     int? promoRetentionDays,
     Set<SmsCategory>? focusCategories,
+    int? defaultSim,
+    bool? showSavedMms,
+    bool? appLock,
+    int? appLockMinutes,
+    bool? blockScreenshots,
+    bool? scamWarnings,
+    int? otpRetentionHours,
   }) async {
     if (autoDeletePromos != null) this.autoDeletePromos = autoDeletePromos;
     if (promoRetentionDays != null) this.promoRetentionDays = promoRetentionDays;
+    if (showSavedMms != null) this.showSavedMms = showSavedMms;
+    if (appLock != null) this.appLock = appLock;
+    if (appLockMinutes != null) this.appLockMinutes = appLockMinutes;
+    if (blockScreenshots != null) this.blockScreenshots = blockScreenshots;
+    if (scamWarnings != null) this.scamWarnings = scamWarnings;
+    if (otpRetentionHours != null) this.otpRetentionHours = otpRetentionHours;
+    if (defaultSim != null) this.defaultSim = defaultSim;
     if (focusCategories != null) this.focusCategories = focusCategories;
     notifyListeners();
     int deleted = 0;
@@ -275,6 +414,13 @@ class SmsStore extends ChangeNotifier {
       deleted = await _channel.invokeMethod<int>('updateSettings', {
             'autoDeletePromos': ?autoDeletePromos,
             'promoRetentionDays': ?promoRetentionDays,
+            'defaultSim': ?defaultSim,
+            'appLock': ?appLock,
+            'appLockMinutes': ?appLockMinutes,
+            'blockScreenshots': ?blockScreenshots,
+            'scamWarnings': ?scamWarnings,
+            'otpRetentionHours': ?otpRetentionHours,
+            'showSavedMms': ?showSavedMms,
             'focusCategories':
                 ?focusCategories?.map(categoryToString).toList(),
           }) ??
@@ -282,15 +428,30 @@ class SmsStore extends ChangeNotifier {
     } on PlatformException {
       // Settings stay applied locally; platform will re-sync next launch.
     }
-    if (deleted > 0) await refresh();
+    if (deleted > 0 || showSavedMms != null) await refresh();
     return deleted;
   }
 
-  Future<bool> deleteThread(int threadId) async {
-    final ok =
-        await _channel.invokeMethod<bool>('deleteThread', {'threadId': threadId}) ??
-            false;
+  /// Deletes whole chats; returns how many could not be deleted.
+  Future<int> deleteThreads(Iterable<int> threadIds) async {
+    var failed = 0;
+    for (final id in threadIds) {
+      try {
+        final ok = await _channel
+            .invokeMethod<bool>('deleteThread', {'threadId': id});
+        if (ok != true) failed++;
+      } on PlatformException {
+        failed++;
+      }
+    }
     await refresh();
-    return ok;
+    return failed;
+  }
+
+  Future<void> markThreadsRead(Iterable<int> threadIds) async {
+    for (final id in threadIds) {
+      await _channel.invokeMethod<void>('markThreadRead', {'threadId': id});
+    }
+    await refresh();
   }
 }
