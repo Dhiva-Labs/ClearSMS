@@ -15,7 +15,7 @@ changes the wording now and then.
   > as another app becomes the default. All processing happens on the device; the app
   > has no internet permission.
 
-- **Video:** a link reviewers can open without signing in, for example an unlisted
+- **Video (optional on the form, checked 2026-12-22):** a link reviewers can open without signing in, for example an unlisted
   YouTube video.
 
 ### What to record (about one minute)

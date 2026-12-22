@@ -9,7 +9,7 @@ ClearSMS: Sorted SMS inbox
 
 ## Short description
 
-Private SMS app that sorts your texts on your phone. No ads, no internet access.
+Private SMS app that sorts your texts on your phone, with no internet access.
 
 ## Full description
 
