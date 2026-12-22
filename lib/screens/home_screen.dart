@@ -7,6 +7,7 @@ import '../sms_store.dart';
 import 'compose_screen.dart';
 import 'settings_screen.dart';
 import 'thread_screen.dart';
+import 'welcome_screen.dart';
 
 const _kTabFocused = 'focused';
 const _kTabAll = 'all';
@@ -41,39 +42,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // Default-app status and the message store can change while we're in the
     // background (settings toggle, other apps); re-sync on return.
     if (state == AppLifecycleState.resumed) {
-      SmsStore.instance.refreshDefaultStatus();
-      SmsStore.instance.refresh();
+      SmsStore.instance.resync();
     }
   }
 
-  bool _inTab(SmsStore store, Conversation c) => switch (_tab) {
-        _kTabFocused => store.focusCategories.contains(c.category),
-        _kTabAll => true,
-        _ => c.category == categoryFromString(_tab),
+  Set<SmsCategory> _categoriesIn(SmsStore store, String tab) => switch (tab) {
+        _kTabFocused => store.focusCategories,
+        _kTabAll => SmsCategory.values.toSet(),
+        _ => {categoryFromString(tab)},
       };
 
   List<Conversation> _visible(SmsStore store) {
-    var list = store.conversations.where((c) => _inTab(store, c)).toList();
+    final categories = _categoriesIn(store, _tab);
     final q = _query.trim().toLowerCase();
-    if (q.isNotEmpty) {
-      list = list
-          .where((c) =>
-              c.displayName.toLowerCase().contains(q) ||
-              c.address.toLowerCase().contains(q) ||
-              c.snippet.toLowerCase().contains(q))
-          .toList();
-    }
-    return list;
-  }
-
-  int _unreadIn(SmsStore store, String tab) {
-    final prev = _tab;
-    _tab = tab;
-    final n = store.conversations
-        .where((c) => _inTab(store, c))
-        .fold(0, (n, c) => n + c.unread);
-    _tab = prev;
-    return n;
+    return [
+      for (final c in store.conversations)
+        if (categories.contains(c.category) &&
+            (q.isEmpty ||
+                c.displayName.toLowerCase().contains(q) ||
+                c.address.toLowerCase().contains(q) ||
+                c.snippet.toLowerCase().contains(q)))
+          c,
+    ];
   }
 
   @override
@@ -82,6 +72,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       listenable: SmsStore.instance,
       builder: (context, _) {
         final store = SmsStore.instance;
+        if (!store.isDefaultSmsApp) {
+          return store.loading
+              ? const Scaffold(body: SizedBox.shrink())
+              : const WelcomeScreen();
+        }
         final conversations = _visible(store);
         final scheme = Theme.of(context).colorScheme;
 
@@ -104,6 +99,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   actions: [
                     IconButton(
                       icon: const Icon(Icons.settings_outlined),
+                      tooltip: 'Settings',
                       onPressed: () => Navigator.of(context).push(
                         MaterialPageRoute(builder: (_) => const SettingsScreen()),
                       ),
@@ -123,6 +119,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ? null
                             : IconButton(
                                 icon: const Icon(Icons.close_rounded),
+                                tooltip: 'Clear search',
                                 onPressed: () {
                                   _searchController.clear();
                                   setState(() => _query = '');
@@ -140,8 +137,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
                 SliverToBoxAdapter(child: _tabChips(store)),
-                if (!store.isDefaultSmsApp)
-                  SliverToBoxAdapter(child: _defaultAppBanner(context, store)),
                 if (_tab == _kTabFocused)
                   SliverToBoxAdapter(child: _focusedInfoRow(store)),
                 if (_tab == 'promotion' && store.autoDeletePromos)
@@ -149,6 +144,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 if (store.loading)
                   const SliverFillRemaining(
                     child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (store.loadFailed)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _loadError(context, store),
                   )
                 else if (conversations.isEmpty)
                   SliverFillRemaining(
@@ -160,8 +160,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     padding: const EdgeInsets.only(bottom: 96),
                     sliver: SliverList.builder(
                       itemCount: conversations.length,
-                      itemBuilder: (context, i) =>
-                          _ConversationTile(conversation: conversations[i]),
+                      itemBuilder: (context, i) => _ConversationTile(
+                        key: ValueKey(conversations[i].threadId),
+                        conversation: conversations[i],
+                      ),
                     ),
                   ),
               ],
@@ -191,7 +193,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         itemBuilder: (context, i) {
           final (id, label, icon) = entries[i];
           final selected = _tab == id;
-          final unread = _unreadIn(store, id);
+          final unread = store.unreadIn(_categoriesIn(store, id));
           return FilterChip(
             selected: selected,
             showCheckmark: false,
@@ -300,32 +302,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _defaultAppBanner(BuildContext context, SmsStore store) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      child: Material(
-        color: scheme.primaryContainer,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Icon(Icons.sms_rounded, color: scheme.onPrimaryContainer),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Make ClearSMS your default messaging app to receive and send texts.',
-                  style: TextStyle(color: scheme.onPrimaryContainer),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: store.requestDefaultSmsApp,
-                child: const Text('Set'),
-              ),
-            ],
-          ),
+  Widget _loadError(BuildContext context, SmsStore store) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              "ClearSMS can't read your messages. Allow SMS access, or turn it "
+              'on in Android settings under Apps > ClearSMS > Permissions.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: () async {
+                await store.requestPermissions();
+                await store.refresh();
+              },
+              child: const Text('Allow access'),
+            ),
+          ],
         ),
       ),
     );
@@ -411,18 +408,17 @@ Future<void> showFocusEditSheet(BuildContext context) {
 
 class _ConversationTile extends StatelessWidget {
   final Conversation conversation;
-  const _ConversationTile({required this.conversation});
+  const _ConversationTile({super.key, required this.conversation});
 
   @override
   Widget build(BuildContext context) {
     final c = conversation;
     final scheme = Theme.of(context).colorScheme;
-    final style = categoryStyle(c.category);
     final hasUnread = c.unread > 0;
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      leading: _Avatar(conversation: c, style: style),
+      leading: ConversationAvatar(conversation: c),
       title: Text(
         c.displayName,
         maxLines: 1,
@@ -513,35 +509,5 @@ class _ConversationTile extends StatelessWidget {
         );
       }
     }
-  }
-}
-
-class _Avatar extends StatelessWidget {
-  final Conversation conversation;
-  final CategoryStyle style;
-  const _Avatar({required this.conversation, required this.style});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = conversation;
-    // Named contacts get an initial, unsaved numbers a person glyph,
-    // businesses their category glyph.
-    final isPerson = c.isContact || c.category == SmsCategory.personal;
-    final initial = c.displayName.isNotEmpty ? c.displayName[0] : '';
-    final child = isPerson && RegExp(r'[A-Za-z]').hasMatch(initial)
-        ? Text(
-            initial.toUpperCase(),
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w600,
-              color: style.color,
-            ),
-          )
-        : Icon(style.icon, color: style.color, size: 24);
-    return CircleAvatar(
-      radius: 26,
-      backgroundColor: style.color.withValues(alpha: 0.14),
-      child: child,
-    );
   }
 }

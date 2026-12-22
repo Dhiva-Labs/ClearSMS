@@ -10,6 +10,7 @@
 
     <application
         android:label="ClearSMS"
+        android:allowBackup="false"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -77,7 +78,12 @@
             </intent-filter>
         </service>
 
-        <!-- Notification actions: copy OTP, mark read -->
+        <!-- Delivery result of outgoing messages -->
+        <receiver
+            android:name=".SmsSentReceiver"
+            android:exported="false" />
+
+        <!-- Notification actions: copy OTP, mark read, reply -->
         <receiver
             android:name=".NotificationActionReceiver"
             android:exported="false" />

@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
+import android.telephony.SubscriptionManager
 
 /**
  * Fires only while ClearSMS is the default SMS app. As default app we are
@@ -20,45 +21,54 @@ class SmsDeliverReceiver : BroadcastReceiver() {
 
         val sender = messages[0].displayOriginatingAddress ?: return
         val body = messages.joinToString(separator = "") { it.displayMessageBody ?: "" }
-        val timestamp = messages[0].timestampMillis
+        val sentAt = messages[0].timestampMillis
+        val subscription = intent.getIntExtra(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX, -1)
+        val app = context.applicationContext
 
-        val values = ContentValues().apply {
-            put(Telephony.Sms.ADDRESS, sender)
-            put(Telephony.Sms.BODY, body)
-            put(Telephony.Sms.DATE, timestamp)
-            put(Telephony.Sms.READ, 0)
-            put(Telephony.Sms.SEEN, 0)
-            put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
-        }
-        val uri = context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
-
-        var threadId = 0L
-        if (uri != null) {
-            context.contentResolver.query(
-                uri, arrayOf(Telephony.Sms.THREAD_ID), null, null, null
-            )?.use { c -> if (c.moveToFirst()) threadId = c.getLong(0) }
-        }
-
-        val category = SmsClassifier.classify(sender, body)
-        val displayName = SmsRepository.lookupContactName(context, sender) ?: sender
-
-        NotificationHelper.notifyIncoming(
-            context, sender, displayName, body, category, threadId
-        )
-
-        // Nudge the UI if it's in the foreground.
-        MainActivity.notifyNewSms(threadId)
-
-        // Piggyback promo cleanup on message arrival (throttled internally),
-        // so retention works even if the app is never opened.
-        val pending = goAsync()
-        Thread {
+        runInBackground {
+            var threadId = 0L
             try {
-                PromoCleaner.cleanup(context.applicationContext)
-            } catch (_: Exception) {
+                threadId = store(app, sender, body, sentAt, subscription)
             } finally {
-                pending.finish()
+                // Even if storing failed, the user must see the message.
+                if (!MainActivity.isShowingThread(threadId)) {
+                    NotificationHelper.notifyIncoming(
+                        context = app,
+                        sender = sender,
+                        displayName = SmsRepository.lookupContactName(app, sender) ?: sender,
+                        body = body,
+                        threadId = threadId,
+                    )
+                }
             }
-        }.start()
+            MainActivity.notifyMessagesChanged(threadId)
+
+            // Piggyback promo cleanup on message arrival (throttled internally),
+            // so retention works even if the app is never opened.
+            PromoCleaner.cleanup(app)
+        }
+    }
+
+    private fun store(
+        context: Context, sender: String, body: String, sentAt: Long, subscription: Int
+    ): Long {
+        val threadId = Telephony.Threads.getOrCreateThreadId(context, sender)
+        context.contentResolver.insert(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            ContentValues().apply {
+                put(Telephony.Sms.THREAD_ID, threadId)
+                put(Telephony.Sms.ADDRESS, sender)
+                put(Telephony.Sms.BODY, body)
+                // Arrival time keeps threads in order when a message is delayed
+                // or the network clock is off.
+                put(Telephony.Sms.DATE, System.currentTimeMillis())
+                put(Telephony.Sms.DATE_SENT, sentAt)
+                put(Telephony.Sms.READ, 0)
+                put(Telephony.Sms.SEEN, 0)
+                put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
+                if (subscription >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subscription)
+            }
+        )
+        return threadId
     }
 }

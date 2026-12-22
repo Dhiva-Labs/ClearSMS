@@ -14,6 +14,7 @@ object AppSettings {
     const val KEY_PROMO_RETENTION_DAYS = "promo_retention_days"
     const val KEY_FOCUS_CATEGORIES = "focus_categories"
     private const val KEY_LAST_CLEANUP = "last_promo_cleanup"
+    private const val KEY_CLEANED_UP_TO = "promo_cleaned_up_to"
 
     val DEFAULT_FOCUS = setOf(
         SmsClassifier.CATEGORY_PERSONAL,
@@ -24,8 +25,9 @@ object AppSettings {
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    // Opt-in: deleting messages must always be the user's own choice.
     fun autoDeletePromos(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_DELETE_PROMOS, true)
+        prefs(context).getBoolean(KEY_AUTO_DELETE_PROMOS, false)
 
     fun promoRetentionDays(context: Context): Int =
         prefs(context).getInt(KEY_PROMO_RETENTION_DAYS, 14)
@@ -39,10 +41,24 @@ object AppSettings {
     fun setLastCleanup(context: Context, time: Long) =
         prefs(context).edit().putLong(KEY_LAST_CLEANUP, time).apply()
 
+    /** Messages older than this were already checked by [PromoCleaner]. */
+    fun cleanedUpTo(context: Context): Long =
+        prefs(context).getLong(KEY_CLEANED_UP_TO, 0L)
+
+    fun setCleanedUpTo(context: Context, time: Long) =
+        prefs(context).edit().putLong(KEY_CLEANED_UP_TO, time).apply()
+
+    private fun appVersion(context: Context): String = try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
     fun asMap(context: Context): Map<String, Any> = mapOf(
         "autoDeletePromos" to autoDeletePromos(context),
         "promoRetentionDays" to promoRetentionDays(context),
         "focusCategories" to focusCategories(context).toList(),
+        "appVersion" to appVersion(context),
     )
 
     fun update(context: Context, values: Map<String, Any?>) {

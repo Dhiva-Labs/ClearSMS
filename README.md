@@ -15,6 +15,10 @@ nothing leaves the phone.
   - **Promotions** — offers and marketing, **silenced by default**
 - **Smart OTP notifications** — the code is surfaced in the notification title
   with a one-tap **Copy code** action; no need to open the app
+- **Reply from the notification**, and mark messages read
+- **Honest sending status** — messages show when they are sending or failed, with
+  a retry; replies go out on the SIM that received the conversation
+- **Optional clean-up** of old promotions (off by default)
 - **No ads, no tracking** — the rule-based classifier runs entirely on-device
 - **Default SMS app** — full send/receive support via the Android SMS role
   (Telephony provider, `SMS_DELIVER` receiver, respond-via-message service)
@@ -30,17 +34,23 @@ nothing leaves the phone.
   - `SmsRepository` — Telephony provider queries, sending, contact lookup
   - `SmsClassifier` — category rules + OTP extraction (shared by UI and notifications)
   - `SmsDeliverReceiver` — persists incoming SMS and posts categorized notifications
+  - `SmsSentReceiver` — records whether an outgoing message was sent or failed
+  - `SmsRole` — SMS access is used only while ClearSMS is the default SMS app
   - `NotificationHelper` — four channels: Personal/OTP (high), Transactions
     (default), Promotions (low/silent)
 
 ## Building
 
 ```sh
+flutter test
 flutter build apk --release
 ```
 
-Requires Android 8.0+ (API 26). On first launch, grant SMS/contacts/notification
-permissions and set ClearSMS as the default SMS app from the banner or Settings.
+Requires Android 8.0+ (API 26). On first launch, set ClearSMS as the default SMS
+app; Android then asks for the remaining permissions.
+
+For Google Play, follow [store/RELEASE.md](store/RELEASE.md). Privacy policy:
+[docs/privacy-policy.md](docs/privacy-policy.md).
 
 ## RCS
 
@@ -53,8 +63,8 @@ to switch back to Google Messages temporarily when RCS is needed.
 
 ## Not yet implemented
 
-- MMS receiving/sending (receiver stub exists for the default-app role)
-- Dual-SIM selection, scheduled send, backup
+- MMS receiving/sending (the user is notified that one arrived)
+- Choosing the SIM for a new conversation (uses the phone's default), scheduled send, backup
 
 ## Sponsors
 

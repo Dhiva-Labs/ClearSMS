@@ -4,6 +4,7 @@ import '../main.dart';
 import '../models.dart';
 import '../sms_store.dart';
 import 'home_screen.dart' show retentionLabel;
+import 'privacy_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -86,15 +87,8 @@ class SettingsScreen extends StatelessWidget {
                     'Promotional messages are removed automatically. '
                     'Messages from saved contacts are never touched.'),
                 value: store.autoDeletePromos,
-                onChanged: (v) async {
-                  final deleted =
-                      await store.updateSettings(autoDeletePromos: v);
-                  if (deleted > 0 && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                        content:
-                            Text('$deleted old promotion(s) deleted')));
-                  }
-                },
+                onChanged: (v) => _changePromoRules(
+                    context, v, store.promoRetentionDays),
               ),
               if (store.autoDeletePromos)
                 Padding(
@@ -115,16 +109,8 @@ class SettingsScreen extends StatelessWidget {
                           ButtonSegment(value: 90, label: Text('3 mo')),
                         ],
                         selected: {store.promoRetentionDays},
-                        onSelectionChanged: (sel) async {
-                          final deleted = await store.updateSettings(
-                              promoRetentionDays: sel.first);
-                          if (deleted > 0 && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                    content: Text(
-                                        '$deleted old promotion(s) deleted')));
-                          }
-                        },
+                        onSelectionChanged: (sel) =>
+                            _changePromoRules(context, true, sel.first),
                       ),
                       const SizedBox(height: 4),
                       Text(
@@ -158,6 +144,14 @@ class SettingsScreen extends StatelessWidget {
                 trailing: const Icon(Icons.open_in_new_rounded, size: 18),
                 onTap: () => SmsStore.instance.openDefaultAppsSettings(),
               ),
+              ListTile(
+                leading: Icon(Icons.image_not_supported_outlined,
+                    color: scheme.onSurfaceVariant),
+                title: const Text('No picture messages yet'),
+                subtitle: const Text(
+                    'ClearSMS handles text messages only. If a picture or group '
+                    'message (MMS) arrives, you get a notice but not the content.'),
+              ),
               const Divider(height: 32),
               _sectionHeader(context, 'HOW MESSAGES ARE ORGANIZED'),
               for (final cat in SmsCategory.values) _categoryRow(context, cat),
@@ -185,19 +179,62 @@ class SettingsScreen extends StatelessWidget {
                 title: const Text('Private by design'),
                 subtitle: const Text(
                     'Classification runs entirely on this phone. No ads, no '
-                    'tracking, nothing leaves the device.'),
+                    'tracking. Tap to read the privacy policy.'),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const PrivacyScreen()),
+                ),
               ),
               const Divider(height: 24),
-              const ListTile(
-                leading: Icon(Icons.info_outline_rounded),
-                title: Text('ClearSMS'),
-                subtitle: Text('Version 1.0.0'),
+              ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text('ClearSMS'),
+                subtitle: Text('Version ${store.appVersion}'),
               ),
             ],
           );
         },
       ),
     );
+  }
+
+  /// Turning auto-delete on, or keeping promotions for less time, deletes
+  /// messages right away, so ask first.
+  Future<void> _changePromoRules(
+      BuildContext context, bool enabled, int days) async {
+    final store = SmsStore.instance;
+    final deletesMore = enabled &&
+        (!store.autoDeletePromos || days < store.promoRetentionDays);
+    if (deletesMore) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Delete old promotions?'),
+          content: Text(
+              'Promotions older than ${retentionLabel(days)} will be deleted '
+              "now, and from then on as they get that old. This can't be undone."),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    final deleted = await store.updateSettings(
+        autoDeletePromos: enabled, promoRetentionDays: days);
+    if (deleted > 0 && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(deleted == 1
+            ? '1 old promotion deleted'
+            : '$deleted old promotions deleted'),
+      ));
+    }
   }
 
   Widget _sectionHeader(BuildContext context, String text) {

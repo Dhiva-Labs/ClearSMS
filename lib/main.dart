@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'models.dart';
+import 'screens/compose_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/thread_screen.dart';
 import 'sms_store.dart';
@@ -24,40 +25,42 @@ class _ClearSmsAppState extends State<ClearSmsApp> {
   @override
   void initState() {
     super.initState();
-    SmsStore.instance.addListener(_maybeOpenThread);
+    SmsStore.instance.addListener(_handleLaunch);
   }
 
   @override
   void dispose() {
-    SmsStore.instance.removeListener(_maybeOpenThread);
+    SmsStore.instance.removeListener(_handleLaunch);
     super.dispose();
   }
 
-  // Notification taps land here: open the requested thread.
-  void _maybeOpenThread() {
+  // Notification taps and sms: links land here.
+  void _handleLaunch() {
     final store = SmsStore.instance;
-    final threadId = store.pendingOpenThreadId;
-    if (threadId == null) return;
-    Conversation? conv;
-    for (final c in store.conversations) {
-      if (c.threadId == threadId) {
-        conv = c;
-        break;
-      }
+    final launch = store.pendingLaunch;
+    if (launch == null || !store.isDefaultSmsApp) return;
+    final Widget screen;
+    final threadId = launch.threadId;
+    if (threadId != null) {
+      final conversation = store.conversationFor(threadId);
+      if (conversation == null) return;
+      screen = ThreadScreen(conversation: conversation);
+    } else {
+      screen = ComposeScreen(address: launch.address, body: launch.body);
     }
-    if (conv == null) return;
-    store.pendingOpenThreadId = null;
-    final target = conv;
+    store.pendingLaunch = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       navigatorKey.currentState
         ?..popUntil((r) => r.isFirst)
-        ..push(MaterialPageRoute(
-          builder: (_) => ThreadScreen(conversation: target),
-        ));
+        ..push(MaterialPageRoute(builder: (_) => screen));
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  ThemeData _theme(Brightness brightness) {
+  static final _light = _theme(Brightness.light);
+  static final _dark = _theme(Brightness.dark);
+
+  static ThemeData _theme(Brightness brightness) {
     final scheme = ColorScheme.fromSeed(
       seedColor: const Color(0xFF3D5AFE),
       brightness: brightness,
@@ -73,7 +76,6 @@ class _ClearSmsAppState extends State<ClearSmsApp> {
             isDark ? const Color(0xFF0E0F13) : const Color(0xFFF6F6FA),
         surfaceTintColor: Colors.transparent,
       ),
-      splashFactory: InkSparkle.splashFactory,
     );
   }
 
@@ -83,8 +85,8 @@ class _ClearSmsAppState extends State<ClearSmsApp> {
       title: 'ClearSMS',
       debugShowCheckedModeBanner: false,
       navigatorKey: navigatorKey,
-      theme: _theme(Brightness.light),
-      darkTheme: _theme(Brightness.dark),
+      theme: _light,
+      darkTheme: _dark,
       home: const HomeScreen(),
     );
   }
@@ -108,3 +110,30 @@ CategoryStyle categoryStyle(SmsCategory c) => switch (c) {
       SmsCategory.promotion => const CategoryStyle(
           'Promotions', Icons.campaign_rounded, Color(0xFF9333EA)),
     };
+
+class ConversationAvatar extends StatelessWidget {
+  final Conversation conversation;
+  final double radius;
+  const ConversationAvatar(
+      {super.key, required this.conversation, this.radius = 26});
+
+  @override
+  Widget build(BuildContext context) {
+    final style = categoryStyle(conversation.category);
+    final initial = avatarInitial(conversation);
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: style.color.withValues(alpha: 0.14),
+      child: initial != null
+          ? Text(
+              initial,
+              style: TextStyle(
+                fontSize: radius * 0.8,
+                fontWeight: FontWeight.w600,
+                color: style.color,
+              ),
+            )
+          : Icon(style.icon, color: style.color, size: radius * 0.95),
+    );
+  }
+}

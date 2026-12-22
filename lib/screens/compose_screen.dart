@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,76 +8,113 @@ import '../sms_store.dart';
 import 'thread_screen.dart';
 
 class ComposeScreen extends StatefulWidget {
-  const ComposeScreen({super.key});
+  final String address;
+  final String body;
+  const ComposeScreen({super.key, this.address = '', this.body = ''});
 
   @override
   State<ComposeScreen> createState() => _ComposeScreenState();
 }
 
 class _ComposeScreenState extends State<ComposeScreen> {
-  final _toController = TextEditingController();
-  final _bodyController = TextEditingController();
+  late final _toController = TextEditingController(text: widget.address);
+  late final _bodyController = TextEditingController(text: widget.body);
+  final _bodyFocus = FocusNode();
+  List<Recipient> _suggestions = const [];
+
+  /// The picked suggestion. Editing the "To" field clears it.
+  Recipient? _picked;
+  Timer? _debounce;
   bool _sending = false;
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _toController.dispose();
     _bodyController.dispose();
+    _bodyFocus.dispose();
     super.dispose();
   }
 
-  List<Conversation> get _suggestions {
-    final q = _toController.text.trim().toLowerCase();
-    if (q.isEmpty) return [];
-    return SmsStore.instance.conversations
+  void _onToChanged(String _) {
+    _picked = null;
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 200), _search);
+  }
+
+  Future<void> _search() async {
+    final text = _toController.text;
+    final q = text.trim().toLowerCase();
+    if (q.isEmpty) {
+      setState(() => _suggestions = const []);
+      return;
+    }
+    final contacts = await SmsStore.instance.searchContacts(q);
+    // Typed on, picked someone or left while the search ran.
+    if (!mounted || _picked != null || _toController.text != text) return;
+    final known = {for (final r in contacts) _key(r.address)};
+    final recent = SmsStore.instance.conversations
         .where((c) =>
-            c.displayName.toLowerCase().contains(q) ||
-            c.address.toLowerCase().contains(q))
-        .take(8)
-        .toList();
+            canReplyTo(c.address) &&
+            (c.displayName.toLowerCase().contains(q) ||
+                c.address.contains(q)) &&
+            !known.contains(_key(c.address)))
+        .take(5)
+        .map((c) => Recipient(c.displayName, c.address));
+    setState(() => _suggestions = [...contacts, ...recent]);
+  }
+
+  /// Same number with or without the country code.
+  static String _key(String address) {
+    final digits = address.replaceAll(RegExp(r'\D'), '');
+    return digits.length > 10 ? digits.substring(digits.length - 10) : digits;
+  }
+
+  void _pick(Recipient r) {
+    _debounce?.cancel();
+    setState(() {
+      _picked = r;
+      _toController.text = r.name;
+      _suggestions = const [];
+    });
+    _bodyFocus.requestFocus();
+  }
+
+  void _showError(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   Future<void> _send() async {
-    final to = _toController.text.trim();
+    final to = _picked?.address ?? _toController.text.trim();
     final body = _bodyController.text.trim();
     if (to.isEmpty || body.isEmpty || _sending) return;
+    if (!isDialable(to)) {
+      _showError('Pick a contact or enter a phone number.');
+      return;
+    }
     setState(() => _sending = true);
     try {
       final threadId = await SmsStore.instance.sendSms(to, body);
       if (!mounted) return;
-      final store = SmsStore.instance;
-      Conversation? conv;
-      for (final c in store.conversations) {
-        if (c.threadId == threadId) {
-          conv = c;
-          break;
-        }
-      }
+      final conversation = SmsStore.instance.conversationFor(threadId);
       final navigator = Navigator.of(context);
-      navigator.pop();
-      if (conv != null) {
-        final target = conv;
-        navigator.push(
-          MaterialPageRoute(builder: (_) => ThreadScreen(conversation: target)),
-        );
+      if (conversation == null) {
+        navigator.pop();
+      } else {
+        navigator.pushReplacement(MaterialPageRoute(
+          builder: (_) => ThreadScreen(conversation: conversation),
+        ));
       }
-    } on PlatformException {
-      if (mounted) {
-        setState(() => _sending = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-                'Could not send. Check that ClearSMS has SMS permission and a SIM is active.'),
-          ),
-        );
-      }
+    } on PlatformException catch (e) {
+      if (mounted) setState(() => _sending = false);
+      _showError(sendErrorText(e));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final suggestions = _suggestions;
 
     return Scaffold(
       appBar: AppBar(title: const Text('New message')),
@@ -85,8 +124,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: TextField(
               controller: _toController,
-              onChanged: (_) => setState(() {}),
-              keyboardType: TextInputType.phone,
+              onChanged: _onToChanged,
+              autofocus: widget.address.isEmpty,
+              textInputAction: TextInputAction.next,
+              onSubmitted: (_) => _bodyFocus.requestFocus(),
               decoration: InputDecoration(
                 labelText: 'To',
                 hintText: 'Name or phone number',
@@ -101,33 +142,21 @@ class _ComposeScreenState extends State<ComposeScreen> {
             ),
           ),
           Expanded(
-            child: suggestions.isEmpty
-                ? const SizedBox.shrink()
-                : ListView.builder(
-                    itemCount: suggestions.length,
-                    itemBuilder: (context, i) {
-                      final c = suggestions[i];
-                      return ListTile(
-                        leading: CircleAvatar(
-                          backgroundColor:
-                              scheme.primary.withValues(alpha: 0.12),
-                          child: Text(
-                            c.displayName.isNotEmpty
-                                ? c.displayName[0].toUpperCase()
-                                : '?',
-                            style: TextStyle(color: scheme.primary),
-                          ),
-                        ),
-                        title: Text(c.displayName),
-                        subtitle:
-                            c.displayName == c.address ? null : Text(c.address),
-                        onTap: () {
-                          _toController.text = c.address;
-                          setState(() {});
-                        },
-                      );
-                    },
+            child: ListView.builder(
+              itemCount: _suggestions.length,
+              itemBuilder: (context, i) {
+                final r = _suggestions[i];
+                return ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: scheme.primary.withValues(alpha: 0.12),
+                    child: Icon(Icons.person_rounded, color: scheme.primary),
                   ),
+                  title: Text(r.name),
+                  subtitle: r.name == r.address ? null : Text(r.address),
+                  onTap: () => _pick(r),
+                );
+              },
+            ),
           ),
           SafeArea(
             child: Padding(
@@ -138,6 +167,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                   Expanded(
                     child: TextField(
                       controller: _bodyController,
+                      focusNode: _bodyFocus,
                       minLines: 1,
                       maxLines: 5,
                       textCapitalization: TextCapitalization.sentences,
@@ -170,7 +200,8 @@ class _ComposeScreenState extends State<ComposeScreen> {
                               height: 20,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Icon(Icons.send_rounded, size: 22),
+                          : const Icon(Icons.send_rounded,
+                              size: 22, semanticLabel: 'Send'),
                     ),
                   ),
                 ],

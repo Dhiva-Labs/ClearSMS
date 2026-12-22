@@ -3,6 +3,8 @@ package com.dhivalabs.clear_sms
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.util.Log
+import kotlin.concurrent.thread
 
 /**
  * Required component for the default-SMS-app role: handles "respond via
@@ -13,12 +15,21 @@ class HeadlessSmsSendService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val recipient = intent?.data?.schemeSpecificPart
+        val recipient = SmsLink.recipient(intent?.data?.encodedSchemeSpecificPart)
         val body = intent?.getStringExtra(Intent.EXTRA_TEXT)
-        if (!recipient.isNullOrBlank() && !body.isNullOrBlank()) {
-            SmsRepository.sendSms(this, recipient, body)
+        if (recipient == null || body.isNullOrBlank()) {
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
-        stopSelf(startId)
+        thread {
+            try {
+                SmsRepository.sendSms(applicationContext, recipient, body)
+            } catch (e: Exception) {
+                Log.e("ClearSMS", "Quick reply failed: ${e.javaClass.simpleName}")
+            } finally {
+                stopSelf(startId)
+            }
+        }
         return START_NOT_STICKY
     }
 }

@@ -5,11 +5,11 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Required component for the default-SMS-app role. Full MMS download is not
- * implemented yet; the receiver must exist for the role to be grantable.
+ * Required component for the default-SMS-app role. MMS download is not
+ * implemented, so tell the user one arrived instead of dropping it silently.
  */
 class MmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        // MMS handling not yet implemented.
+        NotificationHelper.notifyUnsupportedMms(context)
     }
 }
