@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://clearsms.dhivalabs.com/sitemap.xml
